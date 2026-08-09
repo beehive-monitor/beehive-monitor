@@ -235,8 +235,11 @@
         <canvas id="combinedCanvas"></canvas>
       </div>
 
+      <div id="csvButtonContainer" class="file-buttons">
+        <button id="csvWaitingBtn" disabled>CSV Files: Waiting</button>
+      </div>
+      
       <div class="file-buttons">
-        <button id="combinedCsvBtn" disabled>Combined CSV: Waiting</button>
         <button id="combinedPgmBtn" disabled>Combined PGM: Waiting</button>
       </div>
 
@@ -281,15 +284,16 @@
     const minTempBox = document.getElementById("minTemp");
     const miteCountBox = document.getElementById("miteCount");
 
-    const combinedCsvBtn = document.getElementById("combinedCsvBtn");
+    const csvButtonContainer = document.getElementById("csvButtonContainer");
     const combinedPgmBtn = document.getElementById("combinedPgmBtn");
     const combineStatus = document.getElementById("combineStatus");
-
+    
     let latestData = {};
     let fileTransfers = {};
-    let combinedCsvFile = null;
+  
+    let combinedCsvFiles = [];  
     let combinedPgmFile = null;
-
+    
     function setConnectionStatus(type, message) {
       statusDot.className = "status-dot";
 
@@ -303,8 +307,8 @@
 
       statusText.textContent = message;
     }
-
-    function addBluetoothMessage(message) {
+    
+  function addBluetoothMessage(message) {
       const entry = document.createElement("div");
       entry.className = "message-entry";
 
@@ -412,7 +416,7 @@
     }
 
     function isCsvTag(tag) {
-      return tag === "COMBINED_CSV";
+      return tag.endsWith("_CSV");
     }
 
     function isPgmTag(tag) {
@@ -452,32 +456,46 @@
       document.body.removeChild(link);
     }
 
-    combinedCsvBtn.addEventListener("click", () => {
-      downloadFileRecord(combinedCsvFile);
-    });
-
+    function renderCsvButtons() {
+      csvButtonContainer.innerHTML = "";
+      if (combinedCsvFiles.length === 0) {
+        const waitingBtn = document.createElement("button");
+        waitingBtn.disabled = true;
+        waitingBtn.textContent = "CSV Files: Waiting";
+        csvButtonContainer.appendChild(waitingBtn);
+        return;
+      }
+      combinedCsvFiles.forEach((fileRecord, index) => {
+        const button = document.createElement("button");
+        button.textContent = "Download " + (fileRecord.name || ("CSV " + (index + 1)));
+        button.addEventListener("click", () => {
+          downloadFileRecord(fileRecord);
+        });
+        csvButtonContainer.appendChild(button);
+      });
+    }
+    
+    
     combinedPgmBtn.addEventListener("click", () => {
       downloadFileRecord(combinedPgmFile);
     });
 
-    function updateCombineStatus() {
-      const csvReady = combinedCsvFile !== null;
-      const pgmReady = combinedPgmFile !== null;
-
-      if (csvReady && pgmReady) {
-        combineStatus.textContent =
-          "Combined CSV and PGM received from the Raspberry Pi.";
-      } else if (csvReady) {
-        combineStatus.textContent =
-          "Combined CSV received. Waiting for combined PGM.";
-      } else if (pgmReady) {
-        combineStatus.textContent =
-          "Combined PGM received. Waiting for combined CSV.";
-      } else {
-        combineStatus.textContent =
-          "Waiting for the combined CSV and PGM from the Raspberry Pi.";
-      }
+  function updateCombineStatus() {
+    const csvCount = combinedCsvFiles.length;
+    const pgmReady = combinedPgmFile !== null;
+  
+    if (csvCount > 0 && pgmReady) {
+      combineStatus.textContent = csvCount + " CSV file" + (csvCount === 1 ? "" : "s") +
+        " and combined PGM received from the Raspberry Pi.";
+    } else if (csvCount > 0) {
+      combineStatus.textContent = csvCount +" CSV file" + (csvCount === 1 ? "" : "s") +
+        " received. Waiting for combined PGM.";
+    } else if (pgmReady) {
+      combineStatus.textContent = "Combined PGM received. Waiting for CSV files.";
+    } else {
+      combineStatus.textContent = "Waiting for CSV files and combined PGM from the Raspberry Pi.";
     }
+  }
 
     function readPgmToken(bytes, state) {
       while (state.index < bytes.length) {
@@ -699,9 +717,7 @@
         };
 
         if (isCsvTag(tag)) {
-          combinedCsvBtn.disabled = true;
-          combinedCsvBtn.textContent =
-            "Receiving Combined CSV...";
+          combineStatus.textContent = "Receiving " + fileTransfers[key].name + "...";
         } else {
           combinedPgmBtn.disabled = true;
           combinedPgmBtn.textContent =
@@ -737,24 +753,16 @@
         transfer.chunks[seq] = data.DATA || "";
 
         if (transfer.receivedChunks % 100 === 0) {
-          const label = isCsvTag(tag)
-            ? "Combined CSV"
-            : "Combined PGM";
-
           if (isCsvTag(tag)) {
-            combinedCsvBtn.textContent =
-              "Receiving " + label +
-              " (" + transfer.receivedChunks +
-              " chunks)...";
+            combineStatus.textContent = "Receiving " + transfer.name +
+              " (" + transfer.receivedChunks + " chunks)...";
           } else {
-            combinedPgmBtn.textContent =
-              "Receiving " + label +
-              " (" + transfer.receivedChunks +
-              " chunks)...";
+              combinedPgmBtn.textContent = "Receiving Combined PGM (" +
+              transfer.receivedChunks + " chunks)...";
           }
         }
-
-        return;
+        
+            return;
       }
 
       if (type === "FILE_END") {
@@ -798,27 +806,27 @@
         }
 
         if (isCsvTag(tag)) {
-          const blob = new Blob(
-            [bytes],
-            { type: "text/csv" }
-          );
-
-          if (combinedCsvFile && combinedCsvFile.url) {
-            URL.revokeObjectURL(combinedCsvFile.url);
+          const blob = new Blob([bytes], { type: "text/csv" });
+          const newCsvFile = {name: transfer.name, blob: blob, url: URL.createObjectURL(blob)};
+        
+          const existingIndex = combinedCsvFiles.findIndex(file => file.name === newCsvFile.name);
+        
+          if (existingIndex !== -1) {
+            const oldFile =
+              combinedCsvFiles[existingIndex];
+        
+            if (oldFile.url) {
+              URL.revokeObjectURL(oldFile.url);
+            }
+        
+            combinedCsvFiles[existingIndex] =
+              newCsvFile;
+          } else {
+            combinedCsvFiles.push(newCsvFile);
           }
-
-          combinedCsvFile = {
-            name: transfer.name,
-            blob: blob,
-            url: URL.createObjectURL(blob)
-          };
-
-          combinedCsvBtn.disabled = false;
-          combinedCsvBtn.textContent =
-            "Download Combined CSV";
-          addBluetoothMessage(
-            "Combined CSV received."
-          );
+        
+          renderCsvButtons();
+          addBluetoothMessage("CSV received: " + transfer.name);
         } else {
           const blob = new Blob(
             [bytes],
